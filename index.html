@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Panel Granja — Control de Gallinero v2</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js" type="text/javascript"></script>
+
+    <style>
+        /* Estilos basados en tu imagen de referencia */
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #1e1e1e;
+            color: #f0f0f0;
+            padding: 20px;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .header {
+            width: 100%;
+            max-width: 900px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .title-group {
+            line-height: 1.2;
+        }
+        .main-container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 20px;
+            width: 100%;
+            max-width: 900px;
+        }
+        .card {
+            background-color: #2d2d2d;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.3);
+        }
+        .acciones-manuales-card, .estado-actual-card {
+            flex: 1;
+            min-width: 350px;
+        }
+        .connection-status {
+            background-color: #3e3e3e;
+            color: #f44336; /* OFFLINE */
+            padding: 8px 15px;
+            border-radius: 20px;
+            font-weight: bold;
+            font-size: 0.9em;
+        }
+        .online {
+            background-color: #4CAF50;
+            color: white;
+        }
+        
+        /* Estilos de botones */
+        .btn-group button {
+            padding: 10px 15px;
+            margin: 5px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            color: white;
+            font-weight: bold;
+        }
+        .btn-feed { background-color: #2ecc71; }
+        .btn-water { background-color: #3498db; }
+        .btn-stop { background-color: #e74c3c; }
+
+        /* Sliders */
+        input[type="range"] {
+            width: 100%;
+            margin: 10px 0;
+        }
+        
+        /* Estado actual */
+        .status-item {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+        }
+        #logs-box {
+            width: 100%;
+            height: 150px;
+            background-color: #1a1a1a;
+            color: #ccc;
+            border: 1px solid #444;
+            border-radius: 4px;
+            padding: 10px;
+            resize: none;
+            overflow-y: scroll;
+            font-family: monospace;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <div class="title-group">
+            <h2>🐔 Panel Granja — Control de Gallinero</h2>
+            <p style="font-size: 0.9em; color: #aaa;">Control manual / automático • Niveles de purina y agua</p>
+        </div>
+        <div id="connectionStatus" class="connection-status">
+            Conectado: OFFLINE
+        </div>
+    </div>
+
+    <div class="main-container">
+        
+        <div class="card acciones-manuales-card">
+            <h3>Acciones manuales</h3>
+            <div class="btn-group">
+                <button class="btn-feed" onclick="handleDarComida()">Dar comida</button>
+                <button class="btn-water" onclick="handleActivarAgua()">Activar agua</button>
+                <button class="btn-stop" onclick="handleParar()">Parar</button>
+            </div>
+            
+            <hr style="border: 0; border-top: 1px solid #444; margin: 20px 0;">
+
+            <h3>Modo automático</h3>
+            <div>
+                <input type="checkbox" id="auto_switch" checked>
+                <label for="auto_switch">Activar automático</label>
+                <button style="width: auto; padding: 5px 10px; margin-left: 10px;" onclick="handleGuardar()">Guardar</button>
+            </div>
+
+            <h4 style="margin-top: 20px;">Umbral purina</h4>
+            <input type="range" id="purina_umbral" min="0" max="100" value="26">
+            <p>Umbral: <span id="purina_value">26</span> %</p>
+
+            <h4 style="margin-top: 20px;">Umbral agua</h4>
+            <input type="range" id="agua_umbral" min="0" max="100" value="35">
+            <p>Umbral: <span id="agua_value">35</span> %</p>
+
+            <p style="margin-top: 20px; font-size: 0.9em;">Última acción: <span id="last_action">Ninguna</span></p>
+
+        </div>
+
+        <div class="card estado-actual-card">
+            <h3>Estado actual</h3>
+
+            <div class="status-item">Purina <span id="purina_percent">N/A</span></div>
+            <div class="status-item">Agua <span id="agua_percent">N/A</span></div>
+            <div class="status-item">Bomba <span id="pump_status">APAGADA</span></div>
+            
+            <h4 style="margin-top: 20px;">Logs</h4>
+            <textarea id="logs-box" readonly>Sin eventos</textarea>
+            
+        </div>
+    </div>
+    <p style="margin-top: 20px; font-size: 0.8em; color: #777;">Panel Granja v2 — ESP32 Control</p>
+
+    <script>
+        // CONFIGURACIÓN DEL BROKER
+        const MQTT_HOST = "mqtt-dashboard.com";
+        const MQTT_PORT = 8000; // PUERTO WEBSOCKETS para mqtt-dashboard.com
+        const CLIENT_ID = "WebPanel-" + parseInt(Math.random() * 10000);
+        const COMMAND_TOPIC = "granja/command";
+        const STATUS_TOPIC = "granja/status";
+
+        let mqttClient;
+        
+        // --- INICIALIZACIÓN Y CONEXIÓN ---
+
+        function initMqtt() {
+            mqttClient = new Paho.MQTT.Client(MQTT_HOST, Number(MQTT_PORT), "/ws", CLIENT_ID);
+            mqttClient.onConnectionLost = onConnectionLost;
+            mqttClient.onMessageArrived = onMessageArrived;
+
+            const options = {
+                timeout: 3,
+                onSuccess: onConnect,
+                onFailure: onFailure
+            };
+            mqttClient.connect(options);
+        }
+
+        function onConnect() {
+            console.log("✅ Web Panel conectado a MQTT!");
+            document.getElementById("connectionStatus").textContent = "Conectado: ONLINE";
+            document.getElementById("connectionStatus").classList.add("online");
+            
+            // Suscripción a tópicos
+            mqttClient.subscribe(STATUS_TOPIC); 
+            mqttClient.subscribe("granja/feeds/level");
+            mqttClient.subscribe("granja/water/level");
+        }
+
+        function onFailure(response) {
+            console.error("❌ Fallo la conexión MQTT del panel: " + response.errorMessage);
+            document.getElementById("connectionStatus").textContent = "Conectado: OFFLINE";
+            document.getElementById("connectionStatus").classList.remove("online");
+        }
+
+        function onConnectionLost(responseObject) {
+            if (responseObject.errorCode !== 0) {
+                console.log("Conexión perdida: " + responseObject.errorMessage);
+                document.getElementById("connectionStatus").textContent = "Conectado: OFFLINE";
+                document.getElementById("connectionStatus").classList.remove("online");
+                // Intenta reconectar
+                setTimeout(initMqtt, 5000);
+            }
+        }
+        
+        // --- MANEJO DE ESTADO Y LOGS ---
+
+        function onMessageArrived(message) {
+            const payload = message.payloadString;
+            const topic = message.destinationName;
+            let logMessage = "";
+
+            if (topic === STATUS_TOPIC) {
+                try {
+                    const status = JSON.parse(payload);
+                    document.getElementById("pump_status").textContent = status.pump_on ? "ENCENDIDA" : "APAGADA";
+                    document.getElementById("purina_percent").textContent = status.feed_low ? "BAJO (0%)" : "OK (100%)";
+                    document.getElementById("agua_percent").textContent = status.water_low ? "BAJO (0%)" : "OK (100%)";
+
+                } catch (e) { console.error("Error al parsear JSON:", e); }
+            } else if (topic === COMMAND_TOPIC) {
+                // Mensajes de confirmación del ESP32
+                if (payload.includes("EXECUTED")) logMessage = "Comando ejecutado: " + payload.replace("_EXECUTED", "");
+                if (payload.includes("STATUS")) logMessage = "Bomba: " + payload.replace("_STATUS", "");
+
+            } else if (topic.includes("/level")) {
+                const type = topic.includes("feeds") ? "Alimento" : "Agua";
+                const state = JSON.parse(payload);
+                const isLow = state.feed_low || state.water_low;
+                logMessage = isLow ? `🚨 ALERTA: ${type} BAJO` : `✅ ${type} OK`;
+            }
+            
+            if (logMessage) addLog(logMessage);
+        }
+        
+        function addLog(message) {
+            const now = new Date().toLocaleTimeString('es-ES', {hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit'});
+            const logEntry = `[${now}] ${message}`;
+            const logsElement = document.getElementById("logs-box");
+            
+            if (logsElement.value === "Sin eventos") logsElement.value = "";
+            logsElement.value = logEntry + "\n" + logsElement.value;
+        }
+
+        // --- MANEJO DE COMANDOS ---
+
+        function sendCommand(command) {
+            if (!mqttClient || !mqttClient.isConnected()) {
+                alert("El panel no está conectado al broker. Estado: OFFLINE");
+                return;
+            }
+            
+            const message = new Paho.MQTT.Message(command);
+            message.destinationName = COMMAND_TOPIC;
+            mqttClient.send(message);
+            
+            document.getElementById("last_action").textContent = command;
+            addLog(`Comando manual enviado: ${command}`);
+        }
+
+        function handleDarComida() { sendCommand("FEED_NOW"); }
+        function handleActivarAgua() { sendCommand("PUMP_ON"); }
+        function handleParar() { sendCommand("PUMP_OFF"); }
+        
+        // La lógica de "Guardar" necesitaría otro tópico MQTT para enviar los umbrales
+        function handleGuardar() { 
+            const purina = document.getElementById("purina_umbral").value;
+            const agua = document.getElementById("agua_umbral").value;
+            const auto = document.getElementById("auto_switch").checked;
+            
+            // Ejemplo de publicación de JSON (se necesita un tópico nuevo: granja/config)
+            // sendCommand(`{"auto": ${auto}, "purina": ${purina}, "agua": ${agua}}`, "granja/config");
+            
+            addLog(`Config guardada. Auto: ${auto}, Purina: ${purina}%, Agua: ${agua}%`);
+            document.getElementById("last_action").textContent = "Guardar Config";
+        }
+        
+        // --- MANEJO DE SLIDERS ---
+        
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById("purina_umbral").addEventListener('input', (e) => {
+                document.getElementById("purina_value").textContent = e.target.value;
+            });
+            document.getElementById("agua_umbral").addEventListener('input', (e) => {
+                document.getElementById("agua_value").textContent = e.target.value;
+            });
+            
+            // Iniciar la conexión al cargar
+            initMqtt();
+        });
+    </script>
+</body>
+</html>
